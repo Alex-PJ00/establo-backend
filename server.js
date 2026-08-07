@@ -9,7 +9,7 @@ const app = express();
 app.use(express.json());
 app.use(cors());
 
-// Conexión a PostgreSQL (Supabase)
+// Conexión a PostgreSQL (Supabase/Neon)
 const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
     ssl: { rejectUnauthorized: false } // Requerido para la nube
@@ -71,10 +71,18 @@ app.get('/api/inventario', async (req, res) => {
 
 app.post('/api/inventario', async (req, res) => {
     try {
-        const { nombre, tipo, raza, nro_partos, edad_meses } = req.body;
-        const query = `INSERT INTO inventario (nombre, tipo, raza, nro_partos, edad_meses) 
-                       VALUES ($1, $2, $3, $4, $5) RETURNING *`;
-        const valores = [nombre.trim(), tipo, raza || 'No especificada', tipo === 'Vaca' ? parseInt(nro_partos) || 1 : 0, parseInt(edad_meses) || 0];
+        // Añadimos el campo origen aquí
+        const { nombre, tipo, raza, nro_partos, edad_meses, origen } = req.body;
+        const query = `INSERT INTO inventario (nombre, tipo, raza, nro_partos, edad_meses, origen) 
+                       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`;
+        const valores = [
+            nombre.trim(), 
+            tipo, 
+            raza || 'No especificada', 
+            tipo === 'Vaca' ? parseInt(nro_partos) || 1 : 0, 
+            parseInt(edad_meses) || 0,
+            origen || null // Guardamos el origen si existe, sino null
+        ];
         
         const { rows } = await pool.query(query, valores);
         res.status(201).json(rows[0]);
@@ -86,12 +94,21 @@ app.post('/api/inventario', async (req, res) => {
 
 app.put('/api/inventario/:id', async (req, res) => {
     try {
-        const { nombre, tipo, raza, nro_partos, edad_meses } = req.body;
+        // Añadimos el campo origen aquí
+        const { nombre, tipo, raza, nro_partos, edad_meses, origen } = req.body;
         const nroPartosFinal = tipo === 'Vaca' ? parseInt(nro_partos) || 0 : 0;
         
-        const query = `UPDATE inventario SET nombre=$1, tipo=$2, raza=$3, nro_partos=$4, edad_meses=$5 
-                       WHERE id=$6 RETURNING *`;
-        const { rows } = await pool.query(query, [nombre.trim(), tipo, raza, nroPartosFinal, parseInt(edad_meses) || 0, req.params.id]);
+        const query = `UPDATE inventario SET nombre=$1, tipo=$2, raza=$3, nro_partos=$4, edad_meses=$5, origen=$6 
+                       WHERE id=$7 RETURNING *`;
+        const { rows } = await pool.query(query, [
+            nombre.trim(), 
+            tipo, 
+            raza, 
+            nroPartosFinal, 
+            parseInt(edad_meses) || 0, 
+            origen || null, // Actualizamos el origen
+            req.params.id
+        ]);
         
         res.json(rows[0]);
     } catch (err) {

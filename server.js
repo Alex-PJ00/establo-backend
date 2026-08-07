@@ -21,6 +21,21 @@ const formatearFechaSQL = (fecha) => {
     return new Date(fecha).toISOString().split('T')[0];
 };
 
+// Función para calcular la edad sumando los meses transcurridos
+const calcularEdadReal = (edadInicialMeses, fechaIngreso) => {
+    if (!fechaIngreso) return edadInicialMeses; // Por si acaso hay datos antiguos
+    
+    const hoy = new Date();
+    const ingreso = new Date(fechaIngreso);
+    
+    let mesesTranscurridos = (hoy.getFullYear() - ingreso.getFullYear()) * 12;
+    mesesTranscurridos -= ingreso.getMonth();
+    mesesTranscurridos += hoy.getMonth();
+    
+    // Solo sumar si ha pasado al menos un mes completo
+    return parseInt(edadInicialMeses) + (mesesTranscurridos > 0 ? mesesTranscurridos : 0);
+};
+
 // --- MOTOR DE ESTADOS ---
 const evaluarEstadoGanado = (animal, inseminaciones, celos) => {
     if (animal.tipo === 'Vaca' || animal.tipo === 'Vaquillona') {
@@ -49,7 +64,7 @@ app.get('/api/inventario', async (req, res) => {
         const { rows: ins } = await pool.query('SELECT * FROM inseminaciones');
         const { rows: cls } = await pool.query('SELECT * FROM celos');
         
-        const inventarioActualizado = inv.map(a => ({ ...a, estado: evaluarEstadoGanado(a, ins, cls) }));
+        const inventarioActualizado = inv.map(a => ({ ...a, edad_meses: calcularEdadReal(a.edad_meses, a.fecha_ingreso), estado: evaluarEstadoGanado(a, ins, cls) }));
         res.json(inventarioActualizado);
     } catch (err) { res.status(500).json({ error: err.message }); }
 });

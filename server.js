@@ -113,7 +113,7 @@ app.post('/api/inseminacion', async (req, res) => {
         
         // Calcular fechas
         const fInsem = new Date(fecha_inseminacion);
-        const fParto = new Date(fInsem); fParto.setDate(fParto.getDate() + 283);
+        const fParto = new Date(fInsem); fParto.setDate(fParto.getDate() + 275);
         const fSeca = new Date(fParto); fSeca.setDate(fSeca.getDate() - 60);
 
         // Ascender a Vaquillona si era ternera
@@ -136,7 +136,7 @@ app.put('/api/inseminacion/:id', async (req, res) => {
     try {
         const { nombre_vaca, tipo_inseminacion, nombre_toro, fecha_inseminacion } = req.body;
         const fInsem = new Date(fecha_inseminacion);
-        const fParto = new Date(fInsem); fParto.setDate(fParto.getDate() + 283);
+        const fParto = new Date(fInsem); fParto.setDate(fParto.getDate() + 275);
         const fSeca = new Date(fParto); fSeca.setDate(fSeca.getDate() - 60);
 
         const query = `UPDATE inseminaciones SET nombre_vaca=$1, tipo_inseminacion=$2, nombre_toro=$3, fecha_inseminacion=$4, fecha_probable_parto=$5, fecha_seca=$6 WHERE id=$7 RETURNING *`;
@@ -159,7 +159,7 @@ app.post('/api/partos', async (req, res) => {
         await pool.query(`UPDATE inventario SET tipo='Vaca', nro_partos = nro_partos + 1 WHERE nombre=$1`, [ins.nombre_vaca]);
 
         // Mover a historial
-        await pool.query(`INSERT INTO historial (tipo_registro, fecha_archivo, fecha_parto, nombre_vaca, nombre_toro, tipo_inseminacion, fecha_inseminacion) 
+        await pool.query(`INSERT INTO historial (tipo_registro, fecha_archivo, fecha_parto, nombre_animal, nombre_toro, tipo_inseminacion, fecha_inseminacion) 
                           VALUES ('Parto', CURRENT_DATE, $1, $2, $3, $4, $5)`, 
                           [fecha_parto, ins.nombre_vaca, ins.nombre_toro, ins.tipo_inseminacion, formatearFechaSQL(ins.fecha_inseminacion)]);
 

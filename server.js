@@ -1,0 +1,272 @@
+import express from 'express';
+import cors from 'cors';
+import pkg from 'pg';
+import dotenv from 'dotenv';
+
+dotenv.config();
+const { Pool } = pkg;
+const app = express();
+app.use(express.json());
+app.use(cors());
+
+// Conexión a PostgreSQL (Supabase)
+const pool = new Pool({
+    connectionString: process.env.DATABASE_URL,
+    ssl: { rejectUnauthorized: false } // Requerido para la nube
+});
+
+// Función para formatear fechas de Postgres (YYYY-MM-DD)
+const formatearFechaSQL = (fecha) => {
+    if (!fecha) return null;
+    return new Date(fecha).toISOString().split('T')[0];
+};
+
+// --- MOTOR DE ESTADOS ---
+const evaluarEstadoGanado = (animal, inseminaciones, celos) => {
+    if (animal.tipo === 'Vaca' || animal.tipo === 'Vaquillona') {
+        const gestacionActiva = inseminaciones.find(ins => ins.nombre_vaca === animal.nombre);
+        if (gestacionActiva) {
+            const hoy = new Date();
+            const fechaSeca = new Date(gestacionActiva.fecha_seca);
+            if (animal.tipo === 'Vaca') return hoy >= fechaSeca ? 'Seca' : 'Gestando / En Producción';
+            return 'Gestante';
+        } else {
+            const celoActivo = celos.find(c => c.nombre_vaca === animal.nombre);
+            if (celoActivo) return 'En Observación (Celo)';
+            return animal.tipo === 'Vaca' ? 'En Producción' : 'Apta para servicio';
+        }
+    }
+    if (animal.tipo === 'Ternera' && animal.edad_meses >= 12) return 'Apta para primer servicio';
+    return animal.estado || 'Activo'; 
+};
+
+// ==========================================
+// INVENTARIO
+// ==========================================
+app.get('/api/inventario', async (req, res) => {
+    try {
+        const { rows: inv } = await pool.query('SELECT * FROM inventario ORDER BY id DESC');
+        const { rows: ins } = await pool.query('SELECT * FROM inseminaciones');
+        const { rows: cls } = await pool.query('SELECT * FROM celos');
+        
+        const inventarioActualizado = inv.map(a => ({ ...a, estado: evaluarEstadoGanado(a, ins, cls) }));
+        res.json(inventarioActualizado);
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.post('/api/inventario', async (req, res) => {
+    try {
+        const { nombre, tipo, raza, nro_partos, edad_meses } = req.body;
+        const query = `INSERT INTO inventario (nombre, tipo, raza, nro_partos, edad_meses) 
+                       VALUES ($1, $2, $3, $4, $5) RETURNING *`;
+        const valores = [nombre.trim(), tipo, raza || 'No especificada', tipo === 'Vaca' ? parseInt(nro_partos) || 1 : 0, parseInt(edad_meses) || 0];
+        
+        const { rows } = await pool.query(query, valores);
+        res.status(201).json(rows[0]);
+    } catch (err) {
+        if (err.code === '23505') return res.status(400).json({ error: 'El nombre ya existe.' });
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.put('/api/inventario/:id', async (req, res) => {
+    try {
+        const { nombre, tipo, raza, nro_partos, edad_meses } = req.body;
+        const nroPartosFinal = tipo === 'Vaca' ? parseInt(nro_partos) || 0 : 0;
+        
+        const query = `UPDATE inventario SET nombre=$1, tipo=$2, raza=$3, nro_partos=$4, edad_meses=$5 
+                       WHERE id=$6 RETURNING *`;
+        const { rows } = await pool.query(query, [nombre.trim(), tipo, raza, nroPartosFinal, parseInt(edad_meses) || 0, req.params.id]);
+        
+        res.json(rows[0]);
+    } catch (err) {
+        if (err.code === '23505') return res.status(400).json({ error: 'El nombre ya está en uso.' });
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.delete('/api/inventario/:id', async (req, res) => {
+    await pool.query('DELETE FROM inventario WHERE id=$1', [req.params.id]);
+    res.json({ mensaje: 'Animal eliminado' });
+});
+
+// ==========================================
+// INSEMINACIÓN
+// ==========================================
+app.get('/api/inseminacion', async (req, res) => {
+    try {
+        const { rows } = await pool.query('SELECT * FROM inseminaciones ORDER BY id DESC');
+        const formateados = rows.map(r => ({
+            ...r,
+            fecha_inseminacion: formatearFechaSQL(r.fecha_inseminacion),
+            fecha_probable_parto: formatearFechaSQL(r.fecha_probable_parto),
+            fecha_seca: formatearFechaSQL(r.fecha_seca),
+            estado: 'Gestante'
+        }));
+        res.json(formateados);
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.post('/api/inseminacion', async (req, res) => {
+    try {
+        const { nombre_vaca, tipo_inseminacion, nombre_toro, fecha_inseminacion } = req.body;
+        
+        // Calcular fechas
+        const fInsem = new Date(fecha_inseminacion);
+        const fParto = new Date(fInsem); fParto.setDate(fParto.getDate() + 283);
+        const fSeca = new Date(fParto); fSeca.setDate(fSeca.getDate() - 60);
+
+        // Ascender a Vaquillona si era ternera
+        await pool.query(`UPDATE inventario SET tipo='Vaquillona' WHERE nombre=$1 AND tipo='Ternera'`, [nombre_vaca]);
+        // Limpiar celos
+        await pool.query(`DELETE FROM celos WHERE nombre_vaca=$1`, [nombre_vaca]);
+
+        const query = `INSERT INTO inseminaciones (nombre_vaca, tipo_inseminacion, nombre_toro, fecha_inseminacion, fecha_probable_parto, fecha_seca) 
+                       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`;
+        const { rows } = await pool.query(query, [nombre_vaca, tipo_inseminacion, nombre_toro, fecha_inseminacion, fParto.toISOString().split('T')[0], fSeca.toISOString().split('T')[0]]);
+        
+        res.status(201).json(rows[0]);
+    } catch (err) {
+        if (err.code === '23505') return res.status(400).json({ error: 'La vaca ya está gestando.' });
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.put('/api/inseminacion/:id', async (req, res) => {
+    try {
+        const { nombre_vaca, tipo_inseminacion, nombre_toro, fecha_inseminacion } = req.body;
+        const fInsem = new Date(fecha_inseminacion);
+        const fParto = new Date(fInsem); fParto.setDate(fParto.getDate() + 283);
+        const fSeca = new Date(fParto); fSeca.setDate(fSeca.getDate() - 60);
+
+        const query = `UPDATE inseminaciones SET nombre_vaca=$1, tipo_inseminacion=$2, nombre_toro=$3, fecha_inseminacion=$4, fecha_probable_parto=$5, fecha_seca=$6 WHERE id=$7 RETURNING *`;
+        const { rows } = await pool.query(query, [nombre_vaca, tipo_inseminacion, nombre_toro, fecha_inseminacion, fParto.toISOString().split('T')[0], fSeca.toISOString().split('T')[0], req.params.id]);
+        res.json(rows[0]);
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// ==========================================
+// PARTOS
+// ==========================================
+app.post('/api/partos', async (req, res) => {
+    try {
+        const { id_inseminacion, fecha_parto } = req.body;
+        const { rows: insRows } = await pool.query('SELECT * FROM inseminaciones WHERE id=$1', [id_inseminacion]);
+        if (insRows.length === 0) return res.status(404).json({ error: 'Registro no encontrado' });
+        const ins = insRows[0];
+
+        // Sumar partos y volverla vaca
+        await pool.query(`UPDATE inventario SET tipo='Vaca', nro_partos = nro_partos + 1 WHERE nombre=$1`, [ins.nombre_vaca]);
+
+        // Mover a historial
+        await pool.query(`INSERT INTO historial (tipo_registro, fecha_archivo, fecha_parto, nombre_vaca, nombre_toro, tipo_inseminacion, fecha_inseminacion) 
+                          VALUES ('Parto', CURRENT_DATE, $1, $2, $3, $4, $5)`, 
+                          [fecha_parto, ins.nombre_vaca, ins.nombre_toro, ins.tipo_inseminacion, formatearFechaSQL(ins.fecha_inseminacion)]);
+
+        // Eliminar gestación
+        await pool.query('DELETE FROM inseminaciones WHERE id=$1', [id_inseminacion]);
+        res.json({ mensaje: 'Parto registrado' });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// ==========================================
+// VENTAS
+// ==========================================
+app.post('/api/ventas', async (req, res) => {
+    try {
+        const { nombre_animal, categoria, motivo } = req.body;
+        const { rows: inv } = await pool.query('SELECT * FROM inventario WHERE nombre=$1 AND tipo=$2', [nombre_animal, categoria]);
+        if (inv.length === 0) return res.status(404).json({ error: 'Animal no encontrado' });
+
+        await pool.query('DELETE FROM inventario WHERE id=$1', [inv[0].id]);
+        
+        await pool.query(`INSERT INTO historial (tipo_registro, fecha_archivo, nombre_animal, categoria_animal, raza, motivo) 
+                          VALUES ('Venta/Salida', CURRENT_DATE, $1, $2, $3, $4)`, 
+                          [inv[0].nombre, inv[0].tipo, inv[0].raza, motivo]);
+        
+        res.json({ mensaje: 'Vendido y archivado' });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// ==========================================
+// CELOS
+// ==========================================
+app.get('/api/celos', async (req, res) => {
+    const { rows } = await pool.query('SELECT * FROM celos ORDER BY id DESC');
+    res.json(rows.map(r => ({...r, fecha_celo: formatearFechaSQL(r.fecha_celo), fecha_proximo_min: formatearFechaSQL(r.fecha_proximo_min), fecha_proximo_max: formatearFechaSQL(r.fecha_proximo_max)})));
+});
+
+app.post('/api/celos', async (req, res) => {
+    try {
+        const { nombre_vaca, fecha_celo, observacion } = req.body;
+        
+        const fCelo = new Date(fecha_celo);
+        const fMin = new Date(fCelo); fMin.setDate(fMin.getDate() + 20);
+        const fMax = new Date(fCelo); fMax.setDate(fMax.getDate() + 23);
+
+        await pool.query('DELETE FROM celos WHERE nombre_vaca=$1', [nombre_vaca]);
+        const { rows } = await pool.query(`INSERT INTO celos (nombre_vaca, fecha_celo, fecha_proximo_min, fecha_proximo_max, observacion) 
+                                           VALUES ($1, $2, $3, $4, $5) RETURNING *`, 
+                                           [nombre_vaca, fecha_celo, fMin.toISOString().split('T')[0], fMax.toISOString().split('T')[0], observacion]);
+        res.status(201).json(rows[0]);
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.delete('/api/celos/:id', async (req, res) => {
+    await pool.query('DELETE FROM celos WHERE id=$1', [req.params.id]);
+    res.json({ mensaje: 'Celo eliminado' });
+});
+
+// ==========================================
+// VACUNAS
+// ==========================================
+app.get('/api/vacunas', async (req, res) => {
+    const { rows } = await pool.query('SELECT * FROM vacunas ORDER BY id DESC');
+    res.json(rows.map(r => ({...r, fecha_aplicacion: formatearFechaSQL(r.fecha_aplicacion), fecha_proxima: formatearFechaSQL(r.fecha_proxima)})));
+});
+
+app.post('/api/vacunas', async (req, res) => {
+    try {
+        const { nombre_animal, nombres_animales, nombre_vacuna, fecha_aplicacion, fecha_proxima } = req.body;
+        
+        if (nombres_animales && Array.isArray(nombres_animales)) {
+            for (const nombre of nombres_animales) {
+                await pool.query(`INSERT INTO vacunas (nombre_animal, nombre_vacuna, fecha_aplicacion, fecha_proxima) VALUES ($1, $2, $3, $4)`, 
+                                 [nombre, nombre_vacuna, fecha_aplicacion, fecha_proxima || null]);
+            }
+            return res.status(201).json({ mensaje: 'Lote registrado', cantidad: nombres_animales.length });
+        }
+
+        const { rows } = await pool.query(`INSERT INTO vacunas (nombre_animal, nombre_vacuna, fecha_aplicacion, fecha_proxima) VALUES ($1, $2, $3, $4) RETURNING *`, 
+                                          [nombre_animal, nombre_vacuna, fecha_aplicacion, fecha_proxima || null]);
+        res.status(201).json(rows[0]);
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.put('/api/vacunas/:id', async (req, res) => {
+    const { nombre_animal, nombre_vacuna, fecha_aplicacion, fecha_proxima } = req.body;
+    const { rows } = await pool.query(`UPDATE vacunas SET nombre_animal=$1, nombre_vacuna=$2, fecha_aplicacion=$3, fecha_proxima=$4 WHERE id=$5 RETURNING *`, 
+                                      [nombre_animal, nombre_vacuna, fecha_aplicacion, fecha_proxima || null, req.params.id]);
+    res.json(rows[0]);
+});
+
+app.delete('/api/vacunas/:id', async (req, res) => {
+    await pool.query('DELETE FROM vacunas WHERE id=$1', [req.params.id]);
+    res.json({ mensaje: 'Vacuna eliminada' });
+});
+
+// ==========================================
+// HISTORIAL
+// ==========================================
+app.get('/api/historial', async (req, res) => {
+    const { rows } = await pool.query('SELECT * FROM historial ORDER BY id DESC');
+    res.json(rows.map(r => ({
+        ...r, 
+        fecha_archivo: formatearFechaSQL(r.fecha_archivo), 
+        fecha_parto: formatearFechaSQL(r.fecha_parto), 
+        fecha_inseminacion: formatearFechaSQL(r.fecha_inseminacion)
+    })));
+});
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, '0.0.0.0', () => console.log(`Backend con PostgreSQL en puerto ${PORT} 🚀`));

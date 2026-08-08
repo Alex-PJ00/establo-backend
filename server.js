@@ -64,7 +64,26 @@ app.get('/api/inventario', async (req, res) => {
         const { rows: ins } = await pool.query('SELECT * FROM inseminaciones');
         const { rows: cls } = await pool.query('SELECT * FROM celos');
         
-        const inventarioActualizado = inv.map(a => ({ ...a, edad_meses: calcularEdadReal(a.edad_meses, a.fecha_ingreso), estado: evaluarEstadoGanado(a, ins, cls) }));
+        const inventarioActualizado = inv.map(a => {
+            // 1. Calculamos la edad real primero
+            const edadActual = calcularEdadReal(a.edad_meses, a.fecha_ingreso);
+            let tipoActual = a.tipo;
+
+            // 2. REGLA AUTOMÁTICA: Ternero mayor o igual a 15 meses pasa a ser Toro
+            if (tipoActual === 'Ternero' && edadActual >= 15) {
+                tipoActual = 'Toro';
+            }
+
+            // 3. Devolvemos el animal con sus datos actualizados
+            return { 
+                ...a, 
+                tipo: tipoActual,
+                edad_meses: edadActual, 
+                // Le pasamos el objeto con el "tipo" actualizado para que el estado también sea preciso
+                estado: evaluarEstadoGanado({ ...a, tipo: tipoActual, edad_meses: edadActual }, ins, cls) 
+            };
+        });
+        
         res.json(inventarioActualizado);
     } catch (err) { res.status(500).json({ error: err.message }); }
 });

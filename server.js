@@ -196,6 +196,15 @@ app.put('/api/inseminacion/:id', async (req, res) => {
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+app.delete('/api/inseminacion/:id', async (req, res) => {
+    try {
+        await pool.query('DELETE FROM inseminaciones WHERE id=$1', [req.params.id]);
+        res.json({ mensaje: 'Inseminación eliminada/cancelada' });
+    } catch (err) { 
+        res.status(500).json({ error: err.message }); 
+    }
+});
+
 // ==========================================
 // PARTOS
 // ==========================================

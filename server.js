@@ -425,5 +425,64 @@ app.get('/api/notificaciones/revisar-hoy', async (req, res) => {
   }
 });
 
+// 4. Listar próximas alertas en los siguientes 30 días (Hora Perú)
+app.get('/api/notificaciones/proximas', async (req, res) => {
+  try {
+    const proximas = [];
+
+    // Próximas fechas de seca (hoy hasta +30 días)
+    const secas = await pool.query(`
+      SELECT nombre_vaca, fecha_seca::date AS fecha
+      FROM inseminaciones
+      WHERE fecha_seca::date BETWEEN (CURRENT_TIMESTAMP AT TIME ZONE 'America/Lima')::date
+                                 AND ((CURRENT_TIMESTAMP AT TIME ZONE 'America/Lima')::date + INTERVAL '30 days')::date
+    `);
+    for (const row of secas.rows) {
+      proximas.push({
+        tipo: '🛑 Seca',
+        vaca: row.nombre_vaca,
+        fecha: formatearFechaSQL(row.fecha),
+      });
+    }
+
+    // Próximos avisos de parto (-7 días, entre hoy y +30 días)
+    const partos = await pool.query(`
+      SELECT nombre_vaca, (fecha_probable_parto::date - INTERVAL '7 days')::date AS fecha
+      FROM inseminaciones
+      WHERE (fecha_probable_parto::date - INTERVAL '7 days')::date BETWEEN (CURRENT_TIMESTAMP AT TIME ZONE 'America/Lima')::date
+                                                                      AND ((CURRENT_TIMESTAMP AT TIME ZONE 'America/Lima')::date + INTERVAL '30 days')::date
+    `);
+    for (const row of partos.rows) {
+      proximas.push({
+        tipo: '🐄 Parto (-7d)',
+        vaca: row.nombre_vaca,
+        fecha: formatearFechaSQL(row.fecha),
+      });
+    }
+
+    // Próximas ventanas de celo (hoy hasta +30 días)
+    const celos = await pool.query(`
+      SELECT nombre_vaca, fecha_proximo_min::date AS fecha
+      FROM celos
+      WHERE fecha_proximo_min::date BETWEEN (CURRENT_TIMESTAMP AT TIME ZONE 'America/Lima')::date
+                                        AND ((CURRENT_TIMESTAMP AT TIME ZONE 'America/Lima')::date + INTERVAL '30 days')::date
+    `);
+    for (const row of celos.rows) {
+      proximas.push({
+        tipo: '🔥 Celo',
+        vaca: row.nombre_vaca,
+        fecha: formatearFechaSQL(row.fecha),
+      });
+    }
+
+    // Ordenar de la más cercana a la más lejana
+    proximas.sort((a, b) => a.fecha.localeCompare(b.fecha));
+
+    res.json({ ok: true, proximas });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, '0.0.0.0', () => console.log(`Backend con PostgreSQL en puerto ${PORT} 🚀`));

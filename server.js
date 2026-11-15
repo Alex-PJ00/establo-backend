@@ -328,5 +328,102 @@ app.get('/api/historial', async (req, res) => {
     })));
 });
 
+// Crear tabla para el token del teléfono si no existe
+pool.query(`
+  CREATE TABLE IF NOT EXISTS push_tokens (
+    token TEXT PRIMARY KEY,
+    actualizado_en TIMESTAMP DEFAULT NOW()
+  );
+`).catch(err => console.error('Error creando tabla push_tokens:', err));
+
+// 1. Guardar el token del celular al abrir la app
+app.post('/api/push-token', async (req, res) => {
+  const { token } = req.body;
+  if (!token) return res.status(400).json({ error: 'Token requerido' });
+  try {
+    await pool.query(
+      `INSERT INTO push_tokens (token, actualizado_en) VALUES ($1, NOW())
+       ON CONFLICT (token) DO UPDATE SET actualizado_en = NOW()`,
+      [token]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Función auxiliar para enviar Push vía Expo
+async function enviarPushExpo(titulo, mensaje) {
+  const { rows } = await pool.query('SELECT token FROM push_tokens');
+  if (rows.length === 0) return { enviados: 0 };
+
+  const mensajes = rows.map(r => ({
+    to: r.token,
+    sound: 'default',
+    title: titulo,
+    body: mensaje,
+    channelId: 'establo-alertas',
+  }));
+
+  const resp = await fetch('https://exp.host/--/api/v2/push/send', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(mensajes),
+  });
+  return resp.json();
+}
+
+// 2. Ruta de prueba inmediata desde el servidor
+app.get('/api/notificaciones/probar', async (req, res) => {
+  try {
+    const resultado = await enviarPushExpo(
+      '✅ Prueba desde Render',
+      'Las notificaciones Push funcionan con la app cerrada.'
+    );
+    res.json({ ok: true, resultado });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 3. Revisión diaria de Seca, Parto (-7 días) y Celo (Hora Perú)
+app.get('/api/notificaciones/revisar-hoy', async (req, res) => {
+  try {
+    const alertas = [];
+
+    // Vacas con fecha de seca hoy
+    const secas = await pool.query(`
+      SELECT nombre_vaca FROM inseminaciones
+      WHERE fecha_seca::date = (CURRENT_TIMESTAMP AT TIME ZONE 'America/Lima')::date
+    `);
+    for (const row of secas.rows) {
+      alertas.push(enviarPushExpo('🛑 Día de Seca', `Hoy debes secar a la vaca ${row.nombre_vaca}.`));
+    }
+
+    // Vacas a 7 días del parto probable
+    const partos = await pool.query(`
+      SELECT nombre_vaca FROM inseminaciones
+      WHERE (fecha_probable_parto::date - INTERVAL '7 days')::date = (CURRENT_TIMESTAMP AT TIME ZONE 'America/Lima')::date
+    `);
+    for (const row of partos.rows) {
+      alertas.push(enviarPushExpo('🐄 Parto Próximo', `Falta 1 semana para el parto probable de ${row.nombre_vaca}.`));
+    }
+
+    // Vacas que entran en ventana de celo hoy (día 20)
+    const celos = await pool.query(`
+      SELECT nombre_vaca FROM celos
+      WHERE fecha_proximo_min::date = (CURRENT_TIMESTAMP AT TIME ZONE 'America/Lima')::date
+    `);
+    for (const row of celos.rows) {
+      alertas.push(enviarPushExpo('🔥 Celo Programado', `La vaca ${row.nombre_vaca} entra hoy en ventana de observación de celo.`));
+    }
+
+    await Promise.all(alertas);
+    res.json({ ok: true, alertasEnviadas: alertas.length });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, '0.0.0.0', () => console.log(`Backend con PostgreSQL en puerto ${PORT} 🚀`));

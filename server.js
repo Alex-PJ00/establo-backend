@@ -360,6 +360,7 @@ async function enviarPushExpo(titulo, mensaje) {
   const mensajes = rows.map(r => ({
     to: r.token,
     sound: 'default',
+    priority: 'high',
     title: titulo,
     body: mensaje,
     channelId: 'establo-alertas',

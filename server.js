@@ -485,5 +485,9 @@ app.get('/api/notificaciones/proximas', async (req, res) => {
   }
 });
 
+app.get('/ping', (req, res) => {
+  res.status(200).json({ ok: true, status: 'awake' });
+});
+
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, '0.0.0.0', () => console.log(`Backend con PostgreSQL en puerto ${PORT} 🚀`));
